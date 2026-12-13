@@ -19,6 +19,7 @@ VALUE_ARGS = PATH_ARGS | {'phase', 'method', 'device', 'epochs', 'variant',
     'logical-batch'}
 BOOL_ARGS = {'resume', 'diagnostic', 'include-calibration'}
 ENV_PATHS = {'records_root': 'LAPLACE_RECORDS_ROOT',
+             'p2_csv': 'LAPLACE_P2_CSV',
              'execution_policy': 'LAPLACE_EXECUTION_POLICY',
              'imagenet_index': 'LAPLACE_IMAGENET_INDEX',
              'imagenet_transport': 'LAPLACE_IMAGENET_TRANSPORT'}
@@ -45,6 +46,11 @@ def read_config(path):
     paths = data.get('paths', {})
     if not isinstance(paths, dict) or set(paths) - set(ENV_PATHS):
         raise ValueError('Unknown runtime path settings')
+
+    if 'p2_csv' in paths:
+        if (args['phase'] != 'evaluate' or 'temperature' not in args
+                or args.get('temperature-condition') not in ('historical_shared', 'explicit_RN50_transfer')):
+            raise ValueError('p2_csv requires evaluation with an explicit P2 condition and temperature')
 
     def resolve(value):
         if not isinstance(value, str) or not value:

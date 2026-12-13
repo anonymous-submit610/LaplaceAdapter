@@ -1,7 +1,7 @@
 """Read-only exact fixed-temperature policy, independent of model execution.
 
 T1 is a prespecified condition, not a fallback for unknown historical values.
-Only the 72 adopted RN50 registry records supply historical comparison values.
+P2 uses archived RN50 records unless the published CSV is explicitly selected.
 Lookup grants no execution permission and performs no fitting or search.
 """
 import copy
@@ -9,6 +9,8 @@ import hashlib
 import json
 import math
 import numbers
+import os
+from .p2_records import ADDITIONAL_DATASETS, archive_record, published_record
 from .portable_paths import records_root, asset_path
 from pathlib import Path
 
@@ -142,34 +144,40 @@ def resolve_fixed_temperature(bank,temperature,*,diagnostic,condition=None,devic
         if (manifest.get('training_regime')=='full_ID' or isinstance(shot,bool) or not isinstance(shot,int)
                 or isinstance(seed,bool) or not isinstance(seed,int)):
             raise ValueError('No exact few-shot historical temperature key for this bank/regime')
-        records,registry_sha = _registry()
         key = (dataset,shot,seed,'RN50')
-        registry_path=REGISTRY
-        if dataset=='oxford_flowers':
-            from .flowers_temperature_extension import registry_extension
-            extension,extension_sha,extension_path=registry_extension()
-            if set(records)&set(extension): raise ValueError('Flowers extension cannot override a frozen adopted key')
-            records=dict(records)
-            records.update(extension)
-            registry_sha,registry_path=extension_sha,extension_path
-        if dataset=='imagenet':
-            from .imagenet_temperature_extension import registry_extension
-            extension,extension_sha,extension_path=registry_extension()
-            if set(records)&set(extension): raise ValueError('ImageNet extension cannot override a frozen adopted key')
-            records=dict(records)
-            records.update(extension)
-            registry_sha,registry_path=extension_sha,extension_path
-        if key not in records:
-            raise ValueError('No adopted historical T for exact dataset/shot/support_seed; candidates cannot fill it')
-        reference = copy.deepcopy(records[key])
-        if temperature!=float(reference['temperature']):
+        published = os.environ.get('LAPLACE_P2_CSV')
+        if published is not None:
+            if requested is None:
+                raise ValueError('CSV replay requires an explicit P2 temperature condition')
+            reference,source = published_record(published,key,required)
+        else:
+            records,registry_sha = _registry()
+            registry_path = REGISTRY
+            if dataset in ADDITIONAL_DATASETS:
+                if key in records:
+                    raise ValueError('P2 extension cannot override an adopted temperature')
+                reference,registry_sha,registry_path = archive_record(ROOT,registry_sha,key)
+            else:
+                if dataset in ('oxford_flowers','imagenet'):
+                    if dataset == 'oxford_flowers':
+                        from .flowers_temperature_extension import registry_extension
+                    else:
+                        from .imagenet_temperature_extension import registry_extension
+                    extension,registry_sha,registry_path = registry_extension()
+                    if set(records) & set(extension):
+                        raise ValueError('P2 extension cannot override an adopted temperature')
+                    records = extension
+                if key not in records:
+                    raise ValueError('No adopted historical T for exact dataset/shot/support_seed')
+                reference = copy.deepcopy(records[key])
+            source = _source_verify(reference)
+        if temperature != float(reference['temperature']):
             raise ValueError('Requested scalar does not match the exact adopted RN50 reference T')
-        source = _source_verify(reference)
     return {'schema':'LA_FIXED_TEMPERATURE_DECISION_V3','temperature':temperature,
         'condition':condition,'requested_condition':requested,'task_key':task,
         'backbone':identity['backbone'],'encoder_identity':identity,
         'diagnostic_only':diagnostic,'synthetic_fixture':synthetic,'execution_device':str(device),
-        'registry_used':reference is not None,'registry_path':str(registry_path) if reference else None,
+        'registry_used':registry_sha is not None,'registry_path':str(registry_path) if registry_sha else None,
         'registry_sha256':registry_sha,'reference_record':reference,'source_verification':source,
         'selection_provenance':({key:reference.get(key) for key in
             ('selection_origin','validation_selected_established','post_hoc_adoption_documented',
